@@ -328,8 +328,17 @@ callAsyncApi took 4.544 s</code></pre>
     </section>
   </main>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha512-D9gUyxqja7hBtkWpPWGt9wfbfaMGVt9gnyCvYa+jojwwPHLCzUm5i8rpk7vD7wNee9bA35eYIjobYPaQuKS1MQ==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
-  <script src="js/highlight-lines.js" defer></script>
-  <script src="js/main.js" defer></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "highlight.js": "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/es/highlight.min.js"
+    },
+    "integrity": {
+      "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/es/highlight.min.js": "sha384-dM0okrX5ag+OrD4VHLj8MbZuSPEyZrOTDpN6WaqT5u3Wazp3RnsGsBuoFKvvLvrS"
+    }
+  }
+  </script>
+  <script type="module" src="js/main.js"></script>
+  <script type="module" src="js/code-highlight.js"></script>
 </body>
 </html>
