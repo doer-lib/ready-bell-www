@@ -3,12 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Ready Bell — An Async API in One Function</title>
-  <meta name="description" content="Wrap an asynchronous REST API in a Node.js async function, then replace its sleep with a wait that wakes up on a Ready Bell UDP notification." />
+  <title>Ready Bell — Simplify Async Calls with await</title>
+  <meta name="description" content="Wrap a two-stage asynchronous HTTP API in one awaitable Node.js function that checks the API as soon as a Ready Bell UDP notification arrives." />
   <link rel="canonical" href="https://www.ready-bell.com/demo-await-js.html" />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="css/styles.css" />
-  <link rel="stylesheet" href="css/demo.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css" integrity="sha512-Jk4AqjWsdSzSWCSuQTfYRIF84Rq/eV0G2+tu07byYwHcbTGfdmLrHjUSwvzp5HvbiqK4ibmNwdcG49Y5RGYPTg==" crossorigin="anonymous" referrerpolicy="no-referrer" />
 </head>
 <body>
@@ -23,7 +22,6 @@
           Ready Bell
         </a>
         <nav class="site-nav">
-          <a href="demo.html">Live demo</a>
           <a href="demo-await-js.html" aria-current="page">Async/Await</a>
         </nav>
       </div>
@@ -50,280 +48,261 @@
     <section class="hero hero-compact" id="top">
       <div class="container">
         <p class="pill">Ready Bell · async/await</p>
-        <h1>An Async API in One Function</h1>
-        <p class="lead">
-          A slow job exposed through a REST API can be called in one line of code:
-          <code>const result = await callAsyncApi("Alice", 7)</code>. This article shows how to
-          build that interface with polling and how Ready Bell makes it more responsive while
-          reducing the number of requests.
-        </p>
+        <h1>Simplify Async Calls with <code>await</code></h1>
       </div>
     </section>
 
-    <section id="polling" class="section section-alt">
+    <section id="api" class="section section-alt">
       <div class="container">
-        <h2>1. Async Abstraction over REST Polling</h2>
         <div class="section-intro">
-          <p>The <code>hello-async</code> API at <code>demo.ready-bell.com</code> is asynchronous:</p>
+          <p>Consider the <code>hello</code> API at <code>demo.ready-bell.com</code>. It works in two stages:</p>
           <ul>
-            <li><code>POST /hello-async/{uuid}</code> starts a job and returns immediately</li>
-            <li><code>GET /hello-async/{uuid}</code> reports its status until it is <code>READY</code> or <code>FAILED</code></li>
+            <li><code>PUT /api1/{uuid}</code> starts a job and returns immediately.</li>
+            <li><code>GET /api1/{uuid}</code> returns its status and, once completed, the result.</li>
           </ul>
           <p>
-            In Node.js, an <code>async</code> function can hide the polling behind a simple
-            interface: submit the job, then loop — sleep, check, and return the result once the
-            job finishes. The caller just awaits the result, without having to deal with polling.
+            The actual work runs asynchronously in an AWS Lambda function. When finished, the
+            function saves the result to S3 and sends a single UDP notification to Ready Bell
+            (highlighted):
           </p>
         </div>
         <div class="code-block">
-          <span class="file-label">call-async-api-poll-only.js</span>
-          <a class="raw-link" href="examples/call-async-api-poll-only.js">View raw</a>
+          <span class="file-label">processor.mjs</span>
+          <a class="raw-link" href="examples/processor.mjs">View raw</a>
           <button class="copy-btn" type="button" title="Copy to clipboard" aria-label="Copy to clipboard"></button>
-          <pre><code class="language-javascript">// Usage: node call-async-api-poll-only.js [name] [dbg-delay-sec]
+          <pre><code class="language-javascript" data-highlight-lines="4,7,17,18,19,20,21,22">// Invoked asynchronously by api1_handler with {uuid, name}. Writes the result to api1/{uuid}/response.json,
+// then sends "Notify {uuid}" to Ready Bell, so a client listening for this uuid learns the result is ready.
+import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
+import dgram from "node:dgram";
 
-import { setTimeout as sleep } from "timers/promises";
+const s3 = new S3Client({});
+const socket = dgram.createSocket("udp4");
 
-const API = "https://demo.ready-bell.com/hello-async";
-const POLL_INTERVAL_MS = 3000;
-const TIMEOUT_MS = 60000;
+export const handler = async ({ uuid, name }) =&gt; {
+  await s3.send(new PutObjectCommand({
+    Bucket: process.env.BUCKET,
+    Key: `api1/${uuid}/response.json`,
+    Body: JSON.stringify({ result: `Hello ${name}`, finished: new Date().toISOString() }),
+    ContentType: "application/json",
+  }));
 
-const [name = "Alice", delaySec = "4"] = process.argv.slice(2);
-const started = performance.now();
-const result = await callAsyncApi(name, Number(delaySec));
-console.log(result);
-console.log(`callAsyncApi took ${((performance.now() - started) / 1000).toFixed(3)} s`);
-
-async function callAsyncApi(name, delaySec) {
-  const uuid = crypto.randomUUID();
-  const deadline = Date.now() + TIMEOUT_MS;
-
-  await submitAsyncJob(uuid, name, delaySec);
-  while (Date.now() &lt; deadline) {
-    await sleep(POLL_INTERVAL_MS);
-    const job = await fetchFinishedJob(uuid).catch(err =&gt; console.log(err.message));
-    if (job) return job;
-  }
-  throw new Error(`Timed out after ${TIMEOUT_MS} ms`);
-}
-
-function submitAsyncJob(uuid, name, debugDelay) {
-  return fetch(`${API}/${uuid}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ input: { name, "dbg-delay-sec": debugDelay } }),
-  }).then(res =&gt; {
-    if (!res.ok) throw new Error(`POST failed: HTTP ${res.status}`);
-  });
-}
-
-function fetchFinishedJob(uuid) {
-  return fetch(`${API}/${uuid}`).then(res =&gt;
-    res.ok ? res.json() : Promise.reject(new Error(`GET failed: HTTP ${res.status}`))
-  ).then(job =&gt;
-    job.status === "IN_PROGRESS" ? Promise.reject(new Error("Job IN_PROGRESS")) : job
-  );
-}</code></pre>
+  // Wait for the send: Lambda freezes the function once the handler returns.
+  // A failed send is only logged: throwing would make Lambda run the whole job again.
+  await new Promise(resolve =&gt; socket.send(`Notify ${uuid}`, 3137, "ready-bell.com", err =&gt; {
+    if (err) console.error(`Notify ${uuid} failed:`, err);
+    resolve();
+  }));
+};</code></pre>
         </div>
-        <p class="note">
-          The poll interval is a trade-off. Poll rarely and the result waits for the next check;
-          poll often and most requests only learn that the job is still in progress. With a
-          3-second polling interval, a job that finishes in 4 seconds won't be detected until the
-          second <code>GET</code> request, so the async function returns the result at least
-          2 seconds later than it becomes available.
-        </p>
+        <div class="section-intro">
+          <p>
+            That's all the worker needs to do. It doesn't need to maintain a connection to the
+            client or know anything about its implementation.
+          </p>
+          <p>
+            Ready Bell delivers the notification to clients subscribed to the corresponding UUID,
+            allowing them to check the API immediately instead of repeatedly polling it.
+          </p>
+          <p>In Node.js, the entire interaction can be wrapped in an ordinary asynchronous function call:</p>
+          <pre class="example-call"><code class="language-javascript">const result = await hello(crypto.randomUUID(), "Alice");</code></pre>
+          <p>
+            The caller simply awaits the result, without having to deal with polling,
+            notifications, or UDP details.
+          </p>
+        </div>
       </div>
     </section>
 
-    <section id="wait" class="section">
+    <section id="awaitable" class="section">
       <div class="container">
-        <h2>2. The <code>ReadyBell</code> Class as a Replacement for <code>sleep()</code></h2>
+        <h2>Defining Awaitable Operations</h2>
         <div class="section-intro">
           <p>
-            The <code>ReadyBell</code> class provides <code>readyBell.wait(uuid, ms)</code> as a replacement for
-            <code>sleep()</code>. It sends <code>Listen &lt;uuid&gt;</code> over UDP and resolves
-            when either the timeout expires or a matching <code>Ready &lt;uuid&gt;</code>
-            notification arrives, whichever comes first. Notifications received while no
-            <code>wait</code> is active — for example, during a <code>GET</code> request — are
-            stored in a backlog, so the next <code>wait</code> resolves immediately.
+            The following <code>hello.js</code> is one possible implementation of an awaitable
+            function that wraps the two-stage HTTP API:
           </p>
-          <p>The implementation is straightforward:</p>
+        </div>
+        <div class="code-block">
+          <span class="file-label">hello.js</span>
+          <a class="raw-link" href="examples/hello.js">View raw</a>
+          <button class="copy-btn" type="button" title="Copy to clipboard" aria-label="Copy to clipboard"></button>
+          <pre><code class="language-javascript">import { declareAsyncApi } from "./ready-bell.js";
+
+const API = "https://demo.ready-bell.com/api1";
+
+export function hello(uuid, name) {
+  const fn = declareAsyncApi({
+    uuid,
+    submit: signal =&gt; submit(signal, uuid, name),
+    check: signal =&gt; check(signal, uuid),
+    isCompleted: json =&gt; json.status === "COMPLETED",
+    reCheck: 15000,
+    timeout: 60000,
+    errorRetry: 5000,
+    errorTimeout: 20000,
+  });
+  return fn.call();
+}
+
+// PUT is idempotent: repeating it with the same uuid does not start a second job.
+async function submit(signal, uuid, name) {
+  const res = await fetch(`${API}/${uuid}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`PUT failed: HTTP ${res.status}`);
+  return res.json();
+}
+
+async function check(signal, uuid) {
+  const res = await fetch(`${API}/${uuid}`, { signal });
+  if (!res.ok) throw new Error(`GET failed: HTTP ${res.status}`);
+  return res.json();
+}</code></pre>
+        </div>
+        <div class="section-intro">
+          <p>The <code>declareAsyncApi()</code> function combines:</p>
+          <ul>
+            <li><code>submit()</code> — starts the asynchronous operation;</li>
+            <li><code>check()</code> — retrieves its current status and result;</li>
+            <li><code>isCompleted()</code> — determines whether the result is ready;</li>
+            <li><code>reCheck</code> — the maximum interval between ordinary checks;</li>
+            <li><code>timeout</code> — the overall operation timeout;</li>
+            <li><code>errorRetry</code> and <code>errorTimeout</code> — control retries when API requests fail.</li>
+          </ul>
+          <p>
+            The <code>ready-bell.js</code> module provides the underlying implementation,
+            including a shared UDP socket, a handler for incoming notifications from Ready Bell,
+            and the <code>declareAsyncApi()</code> function itself.
+          </p>
         </div>
         <div class="code-block">
           <span class="file-label">ready-bell.js</span>
           <a class="raw-link" href="examples/ready-bell.js">View raw</a>
           <button class="copy-btn" type="button" title="Copy to clipboard" aria-label="Copy to clipboard"></button>
-          <pre><code class="language-javascript">import dgram from "dgram";
+          <pre><code class="language-javascript">// declareAsyncApi() turns an asynchronous REST API (submit a job, then check it until it is completed)
+// into one async call. Between checks it waits for a Ready Bell notification, not just a timer.
+import dgram from "node:dgram";
 
-const BACKLOG_TTL_MS = 60000;
+// One UDP socket for the whole process: all calls listen on it at once.
+const socket = dgram.createSocket("udp4");
+const bells = new Map(); // lowercase uuid -&gt; ring()
 
-export class ReadyBell {
-  waiters = new Map();
-  backlog = new Map();
-  socket = dgram.createSocket("udp4");
+socket.on("message", msg =&gt; {
+  const [command, uuid] = msg.toString().trim().split(" ");
+  if (command === "Ready") bells.get(uuid)?.();
+});
+// A failed send (e.g. ready-bell.com does not resolve) is only logged: the checks still run on their timers.
+socket.on("error", err =&gt; console.log(`Ready Bell: ${err.message}`));
+socket.unref(); // the socket alone does not keep the process running
 
-  constructor() {
-    this.socket.on("message", msg =&gt; this.onMessage(msg.toString().trim()));
-    this.socket.unref();
-  }
+// Listens for "Ready {uuid}" until close(). wait(ms) is sleep(ms) that ends early on "Ready {uuid}",
+// also on one that came before wait() was called.
+function listen(uuid, ms) {
+  uuid = uuid.toLowerCase(); // Ready Bell answers with the uuid in lowercase
+  let rang = false; // "Ready" came while nobody was waiting
+  let wake = null;  // ends the current wait()
+  // Listen again before each wait, so the subscription (and the NAT mapping) outlives it.
+  const subscribe = ms =&gt; socket.send(`Listen ${uuid} ${Math.ceil(2 * ms / 1000)}`, 3137, "ready-bell.com");
 
-  sendListen(uuid, seconds) {
-    this.evictStale();
-    this.socket.send(`Listen ${uuid} ${seconds}`, 3137, "ready-bell.com");
-  }
-
-  sendNotify(uuid) {
-    this.socket.send(`Notify ${uuid}`, 3137, "ready-bell.com");
-  }
-
-  wait(uuid, ms) {
-    if (this.backlog.delete(uuid)) return Promise.resolve();
-    this.sendListen(uuid, 2 * ms / 1000);
-    return new Promise(resolve =&gt; {
-      const wakeUp = () =&gt; {
-        clearTimeout(timer);
-        this.waiters.delete(uuid);
-        resolve();
-      };
-      const timer = setTimeout(wakeUp, ms);
-      this.waiters.set(uuid, wakeUp);
-    });
-  }
-
-  onMessage(text) {
-    console.log(text);
-    const [command, uuid] = text.split(" ");
-    if (command !== "Ready") return;
-    this.evictStale();
-    const wakeUp = this.waiters.get(uuid);
-    if (wakeUp) wakeUp();
-    else this.backlog.set(uuid, Date.now() + BACKLOG_TTL_MS);
-  }
-
-  evictStale() {
-    for (const [uuid, expires] of this.backlog) {
-      if (expires &lt; Date.now()) this.backlog.delete(uuid);
-    }
-  }
-}</code></pre>
-        </div>
-      </div>
-    </section>
-
-    <section id="together" class="section section-alt">
-      <div class="container">
-        <h2>3. Async Abstraction over Event-Driven Polling</h2>
-        <p class="section-intro">
-          The <code>callAsyncApi</code> function from the first section can be adapted to use
-          the <code>ReadyBell</code> class from the second to make the asynchronous REST API more
-          responsive. Its interface stays the same: callers still just <code>await</code> the
-          function, without knowing whether it sleeps or waits for a notification. The
-          highlighted lines are the ones that changed compared to the first section: they
-          import <code>ready-bell.js</code>, subscribe before the <code>POST</code> so an early
-          <code>Ready</code> isn't missed, call <code>readyBell.wait()</code> instead of
-          <code>sleep()</code>, and raise the polling interval. Polling remains as a fallback
-          because UDP doesn't guarantee delivery, but since the notification normally arrives
-          first, the interval can now be increased to 15 seconds. The same 4-second job now
-          takes about 4.5 s and requires only one <code>GET</code>.
-        </p>
-        <ul class="example-steps">
-          <li>Put <code>call-async-api.js</code> and <code>ready-bell.js</code> in one directory.</li>
-          <li>Run <code>node call-async-api-poll-only.js Alice 4</code>, then <code>node call-async-api.js Alice 4</code>, and compare the times (Node.js 22 or newer).</li>
-        </ul>
-        <div class="code-block">
-          <span class="file-label">call-async-api.js</span>
-          <a class="raw-link" href="examples/call-async-api.js">View raw</a>
-          <button class="copy-btn" type="button" title="Copy to clipboard" aria-label="Copy to clipboard"></button>
-          <pre><code class="language-javascript" data-highlight-lines="3,6,9,20,23">// Usage: node call-async-api.js [name] [dbg-delay-sec]
-
-import { ReadyBell } from "./ready-bell.js";
-
-const API = "https://demo.ready-bell.com/hello-async";
-const POLL_INTERVAL_MS = 15000;
-const TIMEOUT_MS = 60000;
-
-const readyBell = new ReadyBell();
-const [name = "Alice", delaySec = "4"] = process.argv.slice(2);
-const started = performance.now();
-const result = await callAsyncApi(name, Number(delaySec));
-console.log(result);
-console.log(`callAsyncApi took ${((performance.now() - started) / 1000).toFixed(3)} s`);
-
-async function callAsyncApi(name, delaySec) {
-  const uuid = crypto.randomUUID();
-  const deadline = Date.now() + TIMEOUT_MS;
-
-  readyBell.sendListen(uuid, 30);
-  await submitAsyncJob(uuid, name, delaySec);
-  while (Date.now() &lt; deadline) {
-    await readyBell.wait(uuid, POLL_INTERVAL_MS);
-    const job = await fetchFinishedJob(uuid).catch(err =&gt; console.log(err.message));
-    if (job) return job;
-  }
-  throw new Error(`Timed out after ${TIMEOUT_MS} ms`);
-}
-
-function submitAsyncJob(uuid, name, debugDelay) {
-  return fetch(`${API}/${uuid}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ input: { name, "dbg-delay-sec": debugDelay } }),
-  }).then(res =&gt; {
-    if (!res.ok) throw new Error(`POST failed: HTTP ${res.status}`);
+  bells.set(uuid, () =&gt; {
+    if (wake) wake();
+    else rang = true;
   });
+  subscribe(ms);
+  return {
+    wait: ms =&gt; new Promise(resolve =&gt; {
+      if (rang) {
+        rang = false;
+        return resolve();
+      }
+      subscribe(ms);
+      const timer = setTimeout(() =&gt; { wake = null; resolve(); }, ms);
+      wake = () =&gt; { wake = null; clearTimeout(timer); resolve(); };
+    }),
+    close: () =&gt; bells.delete(uuid),
+  };
 }
 
-function fetchFinishedJob(uuid) {
-  return fetch(`${API}/${uuid}`).then(res =&gt;
-    res.ok ? res.json() : Promise.reject(new Error(`GET failed: HTTP ${res.status}`))
-  ).then(job =&gt;
-    job.status === "IN_PROGRESS" ? Promise.reject(new Error("Job IN_PROGRESS")) : job
-  );
+// call() returns the json for which isCompleted() is true:
+// - a failed submit() throws at once;
+// - after a check() that is not completed, the next one comes in reCheck ms;
+// - after a failed check(), the next one comes in errorRetry ms; once checks have kept failing for
+//   errorTimeout ms, the last error is thrown;
+// - if the job is not completed within timeout ms, an error with the last state in its message is thrown.
+// A "Ready {uuid}" notification ends any of these waits early.
+// submit(signal) and check(signal) get an AbortSignal that aborts after timeout ms: pass it to fetch(), so a
+// request that hangs does not keep call() past the deadline.
+export function declareAsyncApi({ uuid, submit, check, isCompleted, reCheck, timeout, errorRetry, errorTimeout }) {
+  return {
+    async call() {
+      const deadline = Date.now() + timeout;
+      const signal = AbortSignal.timeout(timeout);
+      const bell = listen(uuid, reCheck);
+      try {
+        let json = await submit(signal);
+        let failureStarted = null; // when check() began failing; null while it succeeds
+        while (!isCompleted(json)) {
+          const timeLeft = deadline - Date.now();
+          if (timeLeft &lt;= 0) throw new Error(`Not completed in ${timeout} ms: ${JSON.stringify(json)}`);
+          const pause = failureStarted === null ? reCheck : errorRetry;
+          await bell.wait(Math.min(pause, timeLeft)); // never past the deadline
+          try {
+            json = await check(signal);
+            failureStarted = null;
+          } catch (err) {
+            failureStarted ??= Date.now();
+            if (Date.now() - failureStarted &gt;= errorTimeout) throw err;
+            console.log(`${err.message}; retry in ${errorRetry} ms`);
+          }
+        }
+        return json;
+      } finally {
+        bell.close();
+      }
+    },
+  };
 }</code></pre>
         </div>
-        <p class="example-note">
-          Output of both runs. <code>Job IN_PROGRESS</code> is the message of the error from
-          <code>fetchFinishedJob</code>. <code>Registered</code> and <code>Ready</code> are UDP
-          packets received from <code>ready-bell.com:3137</code>.
-        </p>
+        <div class="section-intro">
+          <p>
+            <code>main.js</code> calls <code>hello()</code> once, then for three names in
+            parallel. To run it, put <code>main.js</code>, <code>hello.js</code> and
+            <code>ready-bell.js</code> in one directory and run <code>node main.js</code>
+            (Node.js 22.7 or newer).
+          </p>
+        </div>
         <div class="code-block">
-          <span class="file-label">Terminal</span>
-          <pre><code class="language-plaintext">➜ node call-async-api-poll-only.js Alice 4
-Job IN_PROGRESS
-{
-  id: 'c9c60f09-91f6-4870-8032-6d48530cd085',
-  created: '2026-10-27T16:24:21.490454Z',
-  modified: '2026-10-27T16:24:25.490687Z',
-  status: 'READY',
-  input: { name: 'Alice' },
-  output: { greeting: 'Hello, Alice!' },
-  error_message: null
-}
-callAsyncApi took 6.699 s
-➜ node call-async-api.js Alice 4
-Registered 11fa5281-08f2-47df-953e-645024008f5c 203.0.113.10 50224 30
-Registered 11fa5281-08f2-47df-953e-645024008f5c 203.0.113.10 50224 30
-Ready 11fa5281-08f2-47df-953e-645024008f5c
-{
-  id: '11fa5281-08f2-47df-953e-645024008f5c',
-  created: '2026-10-27T16:24:33.820150Z',
-  modified: '2026-10-27T16:24:37.820392Z',
-  status: 'READY',
-  input: { name: 'Alice' },
-  output: { greeting: 'Hello, Alice!' },
-  error_message: null
-}
-callAsyncApi took 4.544 s</code></pre>
+          <span class="file-label">main.js</span>
+          <a class="raw-link" href="examples/main.js">View raw</a>
+          <button class="copy-btn" type="button" title="Copy to clipboard" aria-label="Copy to clipboard"></button>
+          <pre><code class="language-javascript">import { hello } from "./hello.js";
+
+const alice = await hello(crypto.randomUUID(), "Alice");
+console.log(alice.result);
+
+const others = await Promise.all([
+  hello(crypto.randomUUID(), "Bob"),
+  hello(crypto.randomUUID(), "Carol"),
+  hello(crypto.randomUUID(), "Dave"),
+]);
+for (const job of others) console.log(job.result);</code></pre>
+        </div>
+        <div class="section-intro">
+          <p>
+            With UDP notifications, clients can poll less frequently, reducing HTTP traffic to the
+            server while still detecting completed jobs almost immediately.
+          </p>
         </div>
       </div>
     </section>
 
-    <section id="contact" class="section contact">
+    <section id="contact" class="section section-alt contact">
       <div class="container">
         <h2>Questions, feedback or ideas about Ready Bell?</h2>
         <p class="contact-email"><a href="mailto:ready-bell@proton.me">ready-bell@proton.me</a></p>
-        <div class="hero-actions">
-          <a class="button button-primary" href="demo.html">Live demo</a>
-        </div>
       </div>
     </section>
   </main>

@@ -283,6 +283,11 @@ a {
   text-align: center;
 }
 
+/* Shorter hero for inner pages */
+.hero-compact {
+  padding: 64px 0 48px;
+}
+
 .pill {
   display: inline-flex;
   align-items: center;
@@ -385,6 +390,10 @@ a {
   margin: 0 0 12px;
 }
 
+.section h2 code {
+  font-size: 0.8em;
+}
+
 .section-intro {
   color: var(--text-secondary);
   max-width: 640px;
@@ -401,6 +410,15 @@ a {
 }
 
 .section-intro p:last-child {
+  margin-bottom: 0;
+}
+
+/* Text that continues after a code block */
+.code-block + .section-intro {
+  margin-top: 32px;
+}
+
+.section-intro:last-child {
   margin-bottom: 0;
 }
 
